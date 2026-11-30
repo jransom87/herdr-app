@@ -142,6 +142,20 @@ older than 0.1.13, Herdr also ends hidden children when closing. `terminal.kill`
 always follows the sub-agent tree. Both walks stop at children with a pane or a
 `herdr.space` label. Core still applies parent-lifetime rules to every exit.
 
+## Open a web page
+
+On macOS builds with `browser-webkit`, open a page beside the focused pane:
+
+```sh
+herdr-app do browser.open --url localhost:3000
+```
+
+Use `--place tab` to open it in a new tab. `herdr-app ls` lists browsers and
+their IDs. Pass an ID as `--browser` to `browser.navigate`, `browser.back`,
+`browser.forward`, `browser.reload`, `browser.close`, `browser.zoom`,
+`browser.viewport`, `browser.devtools` or `browser.open_external`. Use
+`herdr-app commands` for their arguments.
+
 ## Customize layouts, keys, or mods
 
 First read `~/.config/herdr-app/AGENTS.md` (or `$HERDR_APP_HOME/AGENTS.md` if
