@@ -631,6 +631,8 @@ pub struct Snapshot {
     pub agents: Value,
     /// Every pane: { pane, terminal, tab, title, cwd, branch, status, app, focused, zoomed }.
     pub panes: Value,
+    /// Every open browser: { browser, url, title, loading, can_go_back, can_go_forward, space, pane, focused, zoom, viewport }.
+    pub browsers: Value,
     program_backgrounds: HashMap<String, crate::vt::Rgb>,
     pub terminals: Value,
     pub focused: Value,
@@ -643,7 +645,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
+        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), browsers: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
     }
 }
 
@@ -735,6 +737,9 @@ pub fn publish_pane_program_background(pane: &str, color: Option<crate::vt::Rgb>
 
 pub fn publish_panes(v: Value) -> bool {
     publish("panes", |s| (std::mem::replace(&mut s.panes, v.clone()), v))
+}
+pub fn publish_browsers(v: Value) -> bool {
+    publish("browsers", |s| (std::mem::replace(&mut s.browsers, v.clone()), v))
 }
 pub fn publish_terminals(mut v: Value) -> bool {
     publish("terminals", |s| {
@@ -1389,6 +1394,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("machines", reader(reads.clone(), "machines", |s| &s.machines))
         .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
         .function("panes", reader(reads.clone(), "panes", |s| &s.panes))
+        .function("browsers", reader(reads.clone(), "browsers", |s| &s.browsers))
         .function("setAgentOrder", |a| {
             AGENT_ORDER.with(|s| *s.borrow_mut() = strings(a.get(0)));
             Ok(HostValue::Null)

@@ -59,6 +59,12 @@
     "ctrl-8": "space.select:8",
     "ctrl-9": "space.select:9"
   },
+  "browser": {
+    "cmd-=": "browser.zoom:in",
+    "cmd-+": "browser.zoom:in",
+    "cmd--": "browser.zoom:out",
+    "cmd-0": "browser.zoom:reset"
+  },
   "terminal": {
     "cmd-f": "terminal.search",
     "cmd-a": "terminal.select_all",

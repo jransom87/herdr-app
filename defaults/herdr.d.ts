@@ -86,6 +86,7 @@ export function playSound(sound: string): null;
  *   terminal.select_all {terminal?} (whole screen and scrollback, or only the alternate screen; Cmd+A on macOS).
  *   terminal.right_click {to: "program" | "menu", terminal?} (right-clicks to a program that takes the mouse; Shift: the menu).
  *   terminal.scroll {lines | pages | to: "top" | "bottom", terminal?} (Herdr's view of the history: negative goes up; pages may be fractional).
+ * Browsers (macOS builds with browser-webkit): browser.open {url?, place?, pane?}, browser.navigate {browser, url}, browser.back|forward|reload|close {browser}, browser.devtools {browser, open?}, browser.open_external {browser?}, browser.zoom {step?, level?, browser?}, browser.viewport {preset?, width?, height?, browser?}.
  * Agents: agent.next, agent.prev, agent.select {index} (1 = first), agent.focus {terminal} (sub-agents too).
  * Layout (the shown layout's nodes by id): layout.toggle|show|hide {id}, layout.resize {id, px | weight},
  *   layout.select {stack, child}, layout.set {layout} (personal trees; shipped layouts: click/look fields only), layout.switch {name?} (no name: the next one).
@@ -224,9 +225,12 @@ export interface PaneScroll {
 export interface PaneInfo {
   pane: string;
   /** null for a mod pane (`pane.split {mod}`): then `mod` names it, and only
-   *  pane, mod, tab, title, name, focused and zoomed are set. */
+   *  pane, mod, tab, title, name, focused and zoomed are set.
+   *  Also null for a browser pane: then `browser` and `url` say which page (see browsers()). */
   terminal: string | null;
   mod?: string;
+  browser?: string;
+  url?: string;
   tab: string;
   /** The terminal's title (what the program set), or the mod's name. */
   title: string;
@@ -253,6 +257,30 @@ export interface PaneInfo {
 /** Every pane in every tab. A pane header mod finds its own with
  *  `panes().find((p) => p.pane === props().pane)`. Live. */
 export function panes(): PaneInfo[];
+
+export interface BrowserInfo {
+  /** Its id (`b1`), for browser.navigate, browser.close, ... */
+  browser: string;
+  /** Without its query and fragment. */
+  url: string;
+  title: string;
+  loading: boolean;
+  can_go_back: boolean;
+  can_go_forward: boolean;
+  /** Where it is: null for a browser block in the layout itself. */
+  space: string | null;
+  pane: string | null;
+  /** Its pane is the focused one. */
+  focused: boolean;
+  /** Page zoom in whole percent (100 = normal), as browser.zoom set it; kept per pane. */
+  zoom: number;
+  /** The responsive viewport browser.viewport set (preset "phone" or "tablet", or null
+   *  for a custom size); null: the page fills its pane. */
+  viewport: { width: number; height: number; mobile: boolean; preset: "phone" | "tablet" | null } | null;
+}
+
+/** Every open browser (macOS builds with browser-webkit; empty elsewhere). Live. */
+export function browsers(): BrowserInfo[];
 
 /** Sets the navigation order for agent.next, agent.prev and agent.select.
  *  Call when rendering the list. The last order stays in memory until another call or app restart.
