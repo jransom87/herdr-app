@@ -3452,6 +3452,10 @@ impl AppWindow {
             self.ask_name(name, args, window, cx);
             return json!({ "asked": "name" });
         }
+        if person && name == "browser.open" && args.get("url").is_none_or(Value::is_null) && args.get("name").is_none_or(Value::is_null) {
+            self.ask_url(args, window, cx);
+            return json!({ "asked": "url" });
+        }
         if let Some(arg) = crate::commands::missing(command, &args) {
             return json!({ "error": format!("{name} needs {arg}") });
         }
@@ -3515,6 +3519,22 @@ impl AppWindow {
         let spec = json!({ "mod": "prompt", "kind": "dialog", "width": 380,
             "props": { "title": title, "value": current.as_deref().unwrap_or(""), "hint": hint, "command": { "name": name, "args": args } } });
         self.open_overlay("rename".into(), spec, window, cx);
+    }
+
+    /// Asks the person for a web page to open, then runs browser.open with it.
+    /// The prompt returns the address as `name`; a second press closes the open prompt.
+    fn ask_url(&mut self, mut args: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlays.iter().any(|o| o.id == "open-url") {
+            self.close_overlay("open-url", window, cx);
+            return;
+        }
+        if !args.is_object() {
+            args = json!({});
+        }
+        let spec = json!({ "mod": "prompt", "kind": "dialog", "width": 460,
+            "props": { "title": "open web page", "value": "", "hint": "localhost:3000, example.com or a full https:// address",
+                "command": { "name": "browser.open", "args": args } } });
+        self.open_overlay("open-url".into(), spec, window, cx);
     }
 
     fn dispatch(&mut self, name: &str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
