@@ -1,4 +1,4 @@
-// A text prompt. Enter saves, Esc cancels.
+// A text prompt. Enter submits, Esc cancels.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { run, props, closeOverlay, theme } from "herdr";
@@ -45,6 +45,6 @@ export default class Prompt extends View {
       .when(Boolean(p.hint), el => el.child(div().pt(6).text_size(11.5).text_color(t.dim).child(p.hint)))
       .child(h_flex().pt(20).gap(8).justify_end()
         .child(button("pm-cancel", "Cancel", false, () => closeOverlay(p.overlay)))
-        .child(button("pm-save", "Save", true, () => this.submit())));
+        .child(button("pm-save", p.submitLabel ?? "Save", true, () => this.submit())));
   }
 }

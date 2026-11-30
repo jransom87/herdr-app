@@ -3532,7 +3532,7 @@ impl AppWindow {
             args = json!({});
         }
         let spec = json!({ "mod": "prompt", "kind": "dialog", "width": 460,
-            "props": { "title": "open web page", "value": "", "hint": "localhost:3000, example.com or a full https:// address",
+            "props": { "title": "open web page", "value": "", "submitLabel": "Go", "hint": "localhost:3000, example.com or a full https:// address",
                 "command": { "name": "browser.open", "args": args } } });
         self.open_overlay("open-url".into(), spec, window, cx);
     }
