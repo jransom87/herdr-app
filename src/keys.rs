@@ -4,10 +4,16 @@
 //! {
 //!   "global":   { "ctrl-shift-t": "tab.new", "ctrl-1": "tab.select:1" },
 //!   "terminal": { "ctrl-left": "send:\u001bb", "ctrl-shift-t": "terminal" },
+//!   "browser":  { "cmd-=": "browser.zoom:in", "cmd-1": "terminal" },
 //!   "layout:terminals": { "ctrl-]": "space.next" },
 //!   "mod:editor": { "ctrl-s": "editor.save" }
 //! }
 //! ```
+//!
+//! `browser` applies while a browser pane's page has the keyboard (macOS
+//! builds with the `browser-webkit` feature): it ranks above the layout's section
+//! and `global` there (src/browser/keys.rs), and `terminal` gives the key to
+//! the page.
 //!
 //! An action is a command (`pane.split:right`: the value fills its first
 //! argument), an object (`{"command":"layout.resize","args":{"id":"sidebar","px":240}}`),
@@ -32,7 +38,7 @@ pub const DEFAULTS: &str = include_str!("../defaults/keys.json");
 #[cfg(target_os = "macos")]
 pub const DEFAULTS: &str = include_str!("../defaults/keys.macos.json");
 
-// Exact originals from release tags, deduplicated across v0.1.4–v0.1.15.
+// Exact originals from release tags, deduplicated across v0.1.4–v0.1.18.
 // Keep these when defaults change: only untouched shipped files may migrate.
 #[cfg(any(not(target_os = "macos"), test))]
 const SHIPPED_KEYS: &[&str] = &[
@@ -45,6 +51,7 @@ const SHIPPED_MACOS_KEYS: &[&str] = &[
     include_str!("keys/shipped/v0.1.4-keys.macos.json"),
     include_str!("keys/shipped/v0.1.5-keys.macos.json"),
     include_str!("keys/shipped/v0.1.15-keys.macos.json"),
+    include_str!("keys/shipped/v0.1.18-keys.macos.json"),
 ];
 
 #[derive(serde::Deserialize)]
@@ -121,11 +128,12 @@ fn tab(section: &str) -> Result<KeyBindingContextPredicate, String> {
     match section {
         "global" => Ok(Identifier("Herdr".into())),
         "terminal" => Ok(Identifier("Terminal".into())),
+        "browser" => Ok(Identifier("Browser".into())),
         s => match (s.strip_prefix("mod:"), s.strip_prefix("layout:")) {
             (Some(p), _) if !p.is_empty() => Ok(Equal("mod".into(), p.to_owned().into())),
             // While layouts/<name>.json is shown (the window's tab says which).
             (_, Some(l)) if !l.is_empty() => Ok(Equal("layout".into(), l.to_owned().into())),
-            _ => Err(format!("unknown section {s:?}: use \"global\", \"terminal\", \"layout:<name>\" or \"mod:<name>\"")),
+            _ => Err(format!("unknown section {s:?}: use \"global\", \"terminal\", \"browser\", \"layout:<name>\" or \"mod:<name>\"")),
         },
     }
 }

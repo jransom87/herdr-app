@@ -36,6 +36,7 @@
     "cmd-/": "app.help",
     "cmd-shift-/": "app.help",
     "cmd-b": "layout.toggle:sidebar",
+    "cmd-shift-b": "browser.open",
     "cmd-=": "app.zoom_in",
     "cmd-+": "app.zoom_in",
     "cmd--": "app.zoom_out",
@@ -58,6 +59,12 @@
     "ctrl-7": "space.select:7",
     "ctrl-8": "space.select:8",
     "ctrl-9": "space.select:9"
+  },
+  "browser": {
+    "cmd-=": "browser.zoom:in",
+    "cmd-+": "browser.zoom:in",
+    "cmd--": "browser.zoom:out",
+    "cmd-0": "browser.zoom:reset"
   },
   "terminal": {
     "cmd-f": "terminal.search",

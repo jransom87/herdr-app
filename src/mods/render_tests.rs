@@ -149,7 +149,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("props".into(), props),
         ("checking".into(), json!(false)),
         ("machines".into(), json!([{ "name": null, "layout": "ready" }])),
-        ("spaces".into(), json!([])), ("agents".into(), json!([])), ("terminals".into(), json!([])), ("terminalRows".into(), Value::Null), ("panes".into(), json!([])), ("focused".into(), Value::Null),
+        ("spaces".into(), json!([])), ("agents".into(), json!([])), ("terminals".into(), json!([])), ("terminalRows".into(), Value::Null), ("panes".into(), json!([])), ("browsers".into(), json!([])), ("focused".into(), Value::Null),
         ("layout".into(), serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap()),
         ("layoutOptions".into(), json!({})),
         ("layouts".into(), json!(crate::window::shipped_layouts())),
@@ -1535,6 +1535,7 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
         ("mods/menu", json!({"tab":"tab","target":{"id":"tab1","space":"s1"}})),
         ("mods/menu", json!({"tab":"space","target":{"id":"s1"}})),
         ("mods/prompt", json!({"machines":true})),
+        ("mods/prompt", json!({"title":"Open browser","submitLabel":"Go","command":{"name":"browser.open"}})),
         (
             "mods/confirm",
             json!({"title":"Close space?","command":{"name":"space.close","args":{"id":"s1"}}}),
@@ -1557,9 +1558,12 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
         if patch["tab"] == "pane" {
             let at = |label: &str| tree.find(label).unwrap_or_else(|| panic!("{label} missing: {tree}"));
             assert!(at("Rename") < at("Split right"), "Rename leads the pane menu: {tree}");
+        } else if entry == "mods/prompt" {
+            let (primary, other) = if patch.get("submitLabel").is_some() { ("Go", "Save") } else { ("Save", "Go") };
+            assert!(tree.contains(primary) && !tree.contains(other), "wrong primary button: {tree}");
         }
     }
-    eprintln!("18 local-state/overlay cases, each twice: {:?}", start.elapsed());
+    eprintln!("19 local-state/overlay cases, each twice: {:?}", start.elapsed());
 }
 
 #[gpui::test]

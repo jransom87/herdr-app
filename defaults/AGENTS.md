@@ -707,8 +707,12 @@ shortcuts must then be added by hand.
 ```
 
 - Sections: `global`, `layout:<name>` (while `layouts/<name>.json` shows),
-  `terminal` (a terminal has focus), `mod:<name>`. The more specific section
-  wins: `layout:terminals` over `global`, `terminal` over both.
+  `terminal` (a terminal has focus), `mod:<name>`, `browser` (a browser pane's page has
+  the keyboard, macOS: `cmd-=`/`cmd--`/`cmd-0` zoom the page; `terminal` there gives
+  the page the key). The more specific section wins: `layout:terminals` over `global`,
+  `terminal` and `browser` over both.
+  In a focused web page, the standard macOS editing shortcuts use Command:
+  `cmd-x` cuts selected text and `cmd-z` undoes an edit. Control is not remapped.
 - An action is a command (`name`, or `name:value`: the value fills the
   command's first argument), `send:<text>` (types into the terminal),
   `<mod>.<command>` (delivered to that mod's `nextCommand()`), or `terminal`
@@ -863,6 +867,16 @@ The main ones:
   Shift+click with a selection moves its end to the clicked cell, keeping its start.
   Terminals display Kitty graphics, including Unicode placeholder images used by
   programs such as yazi; partial images and scrolling follow the placeholder cells.
+- Browsers (macOS builds with `browser-webkit`; a placeholder elsewhere):
+  `browser.open {url?, place?, pane?}` (place `"right"` by default beside the
+  focused pane, `"down"`, or `"tab"`, the default when there's no pane; without
+  url from a key, menu or mod it asks), `browser.navigate {browser, url}`,
+  `browser.back {browser}`, `browser.forward {browser}`, `browser.reload {browser}`,
+  `browser.close {browser}`, `browser.open_external {browser?}`,
+  `browser.devtools {browser, open?}`, `browser.zoom {step?, level?, browser?}`,
+  `browser.viewport {preset?, width?, height?, browser?}`. `herdr-app ls` and
+  `browsers()` list them; a pane's `browser` names its page. A browser block is
+  `{ "mod": "browser-prototype", "props": { "browser": "b1", "url": "…" } }`.
 - Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`.
 - Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
   `layout.resize {id, px | weight}`, `layout.select {stack, child}`, `layout.set {layout}`

@@ -69,6 +69,13 @@ fn separator_line(row: bool, width: f32, color: Hsla, top: f32) -> Div {
         .when(!row, |d| d.h(px(width)).w_full())
 }
 
+/// Whether a pane frame's header is drawn over the pane (`reveal: "hover"`)
+/// rather than beside it. Never over a browser pane: GPUI can't draw over
+/// the page's native view.
+fn header_over(hover: bool, content: Option<&Content>) -> bool {
+    hover && !matches!(content, Some(Content::Browser { .. }))
+}
+
 fn c(name: &str) -> Hsla {
     settings::color_or_literal(name)
 }
@@ -261,7 +268,7 @@ fn missing_mods(name: &str) -> Vec<String> {
     walk(&layout, &mut used);
     used.sort();
     used.dedup();
-    used.retain(|m| !m.starts_with("frame-") && !mods::mods_dir().join(m).is_dir());
+    used.retain(|m| !m.starts_with("frame-") && m != crate::layout::BROWSER_MOD && !mods::mods_dir().join(m).is_dir());
     used
 }
 
@@ -537,6 +544,19 @@ pub struct AppWindow {
     focused_pane: Option<String>,
     /// The mod block holding the keyboard for directional navigation.
     focused_block: Option<String>,
+    /// Browser blocks' pages (`browser/`): placeholders where browsers aren't built in.
+    browsers: crate::browser::Browsers,
+    /// The layout block's page the person clicked into (a browser id): it
+    /// keeps the keyboard while it shows, until focus moves on purpose.
+    layout_page: Option<String>,
+    /// A Herdr control the person pressed and that took GPUI focus (a layout
+    /// mod's input, a floating terminal): while it keeps that focus, it keeps
+    /// the keyboard from the focused pane's page.
+    control_focus: Option<FocusHandle>,
+    /// keys.json's bindings as `(section, keys, action)`, from the last file
+    /// that loaded: the key monitor's source while a page has the keyboard.
+    #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+    page_keys: Vec<(String, String, String)>,
     synced_model_pane: Option<String>,
     /// A terminal block in a window (an overlay's layout) holding the keyboard.
     /// `focused()` reports it like a layout terminal block; the focused pane stays.
@@ -658,6 +678,11 @@ impl AppWindow {
             blur_applied: false,
             focused_pane: None,
             focused_block: None,
+            browsers: crate::browser::Browsers::new(),
+            layout_page: None,
+            control_focus: None,
+            #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+            page_keys: Vec::new(),
             synced_model_pane: None,
             window_terminal: None,
             tab_shown: true,
@@ -741,6 +766,15 @@ impl AppWindow {
                         changed.extend(more);
                     }
                     if this.update_in(cx, |this, window, cx| this.files_changed(changed, window, cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        if let Some(events) = w.browsers.events() {
+            w._tasks.push(cx.spawn_in(window, async move |this, cx| {
+                while let Ok(event) = events.recv().await {
+                    if this.update_in(cx, |this, window, cx| this.browser_event(event, window, cx)).is_err() {
                         break;
                     }
                 }
@@ -1107,6 +1141,11 @@ impl AppWindow {
                 Ok(bindings) => {
                     crate::keys::install(bindings, cx);
                     let _ = std::fs::remove_file(file("keys.error"));
+                    #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+                    {
+                        self.page_keys = crate::keys::listing();
+                    }
+                    self.browser_keys();
                 }
                 Err(e) => {
                     self.report("keys", &e);
@@ -1188,6 +1227,14 @@ impl AppWindow {
             self.write_state(&state);
         }
         mods::set_shared("layout".into(), json!(name));
+        self.browser_keys();
+    }
+
+    /// The keys Herdr keeps while a page has the keyboard (`browser::keys::page_bindings`),
+    /// from the keys.json GPUI last loaded: a file with a problem keeps the old ones, as GPUI does.
+    fn browser_keys(&mut self) {
+        #[cfg(all(target_os = "macos", feature = "browser-pane"))]
+        self.browsers.set_bindings(crate::browser::keys::page_bindings(&self.page_keys, &self.layout_name));
     }
 
     fn report_skipped_layout_options(&self, layout: &Node) {
@@ -1799,6 +1846,10 @@ impl AppWindow {
             model_pane.clone()
         };
         let pane_changed = focused != self.focused_pane;
+        if pane_changed {
+            self.layout_page = None;
+            self.control_focus = None;
+        }
         // A pane focused some other way, or the block leaving, ends it.
         if (pane_changed && self.focused_block != focused) || self.focused_block.as_ref().is_some_and(|b| !self.mod_block_shown(b)) {
             self.focused_block = None;
@@ -1845,10 +1896,142 @@ impl AppWindow {
             let visible = self.visible_addresses();
             self.model.mark_seen(&visible);
         }
+        self.browsers.reconcile(&self.model, &self.chrome, window, cx);
+        self.sync_browser_keys(window);
         self.share_seen(cx);
         self.publish_model(cx);
         self.save();
         cx.notify();
+    }
+
+    /// Routes the keyboard to Herdr for modal overlays and focused controls,
+    /// otherwise to the clicked layout page or the focused pane's page.
+    fn sync_browser_keys(&mut self, window: &mut Window) {
+        let dialog = self.overlays.iter().any(|o| o.kind.modal_keys());
+        let mut control = self.control_focus.as_ref().is_some_and(|f| f.is_focused(window));
+        if !control {
+            self.control_focus = None;
+        }
+        control |= self.focused_block.is_some();
+        if let Some(b) = &self.layout_page
+            && !self.chrome.visible_blocks().iter().any(|n| n.browser() == Some(b.as_str()))
+        {
+            self.layout_page = None;
+        }
+        let pane_page = self.pane_page();
+        let covered = self.browsers.covered();
+        let page = crate::browser::keyboard_page(dialog, control, self.layout_page.as_deref(), pane_page.as_deref(), &covered).map(str::to_owned);
+        self.browsers.keys(page.as_deref(), window);
+    }
+
+    /// The focused pane's page, while its tab shows and no layout terminal
+    /// block has the focus.
+    fn pane_page(&self) -> Option<String> {
+        let block = terminal_block(&self.chrome, self.focused_pane.as_deref()).is_some();
+        (!block && self.shows_tab())
+            .then(|| self.model.focused_pane())
+            .flatten()
+            .and_then(|p| self.model.active_tab().and_then(|t| t.shown().find(&p)).and_then(|n| n.browser()).map(str::to_owned))
+    }
+
+    /// The browser the person is on: a layout block's page they clicked
+    /// into, else the focused pane's page (`pane_page`), as for the keyboard.
+    fn focused_browser(&self) -> Option<String> {
+        self.layout_page.clone().or_else(|| self.pane_page())
+    }
+
+    /// The pane showing a browser.
+    fn browser_pane(&self, browser: &str) -> Option<String> {
+        self.model.tabs().flat_map(|t| t.root.walk()).find(|n| n.browser() == Some(browser)).map(|n| n.id.clone())
+    }
+
+    /// A page changed, took the keyboard or asked to close.
+    fn browser_event(&mut self, event: crate::browser::Event, window: &mut Window, cx: &mut Context<Self>) {
+        let u = self.browsers.apply(event);
+        if u.clicked_herdr {
+            // A click on Herdr: a layout block's page lets go (a pane's page
+            // keeps it until the click moves the focused pane).
+            self.layout_page = None;
+            return self.sync_browser_keys(window);
+        }
+        if u.covers {
+            // A page hid under an overlay or came back; reroute the keyboard.
+            return self.sync_browser_keys(window);
+        }
+        let pane = self.browser_pane(&u.browser);
+        if let Some(url) = &u.url {
+            self.save_browser_url(&u.browser, url);
+        }
+        if u.close && let Some(pane) = &pane {
+            let r = self.run_as("pane.close", json!({ "pane": pane }), false, window, cx);
+            if let Some(e) = r.get("error") {
+                tracing::warn!("browser {}: the page asked to close: {e}", crate::browser::log_safe(&u.browser));
+            }
+            return;
+        }
+        if u.focused {
+            self.focused_block = None;
+            // The person clicked into the page: a control that had the keyboard
+            // lets go (GPUI focus too, so its caret goes); a layout block's page
+            // holds the keyboard; a pane's page makes its pane the focused one.
+            if let Some(f) = self.control_focus.take()
+                && f.is_focused(window)
+            {
+                self.restore_focus(window, cx);
+            }
+            self.layout_page = pane.is_none().then(|| u.browser.clone());
+            if let Some(pane) = pane.filter(|p| self.model.focused_pane().as_ref() != Some(p) || self.focused_pane.as_ref() != Some(p)) {
+                self.model.focus_pane(&pane);
+                self.focused_pane = None;
+                return self.sync(window, cx);
+            }
+        }
+        self.sync_browser_keys(window);
+        self.publish(cx);
+        cx.notify();
+    }
+
+    /// A browser pane's saved url follows its page: it reopens where it was.
+    /// (A browser block of the layout keeps the url its file gives it.)
+    fn save_browser_url(&mut self, browser: &str, url: &str) {
+        let Some(pane) = self.browser_pane(browser) else { return };
+        if let Some(n) = self.model.tab_of(&pane).map(|t| t.id.clone()).and_then(|t| self.model.tab_mut(&t)).and_then(|t| t.root.find_mut(&pane))
+            && let Kind::Block { content: Content::Browser { url: saved, .. } } = &mut n.kind
+        {
+            *saved = url.to_owned();
+        }
+    }
+
+    /// `browser.open`: a browser pane beside a pane, or as a new tab in its space.
+    fn open_browser(&mut self, url: &str, place: &str, pane: Option<String>) -> Result<Value, String> {
+        let (browser, url) = self.browsers.prepare_open(url, &self.model, &self.chrome)?;
+        let target = pane.or_else(|| self.model.focused_pane());
+        let block = |id: &str| Node::block(id, Content::Browser { browser: browser.clone(), url: url.clone() });
+        match place {
+            "right" | "down" => {
+                let target = target.ok_or("no pane to open the browser beside: make a space first (space.new), or use place \"tab\"")?;
+                if self.model.tab_of(&target).is_none() {
+                    return Err(format!("no pane {target:?}"));
+                }
+                let machine = self.model.space_of(&target).and_then(|s| s.machine.clone());
+                self.require_document(machine.as_deref())?;
+                let new = self.model.fresh_id_on("p", machine.as_deref());
+                let axis = if place == "right" { Axis::Row } else { Axis::Column };
+                self.model.split_with(&target, axis, block(&new));
+                Ok(json!({ "browser": browser, "pane": new, "url": url }))
+            }
+            "tab" => {
+                let space = target.as_deref().and_then(|p| self.model.space_of(p)).or_else(|| self.model.active_space()).map(|s| s.id.clone());
+                let space = space.ok_or("no space yet: make one first (space.new)")?;
+                let machine = self.machine_of(&space);
+                self.require_document(machine.as_deref())?;
+                let (tab, new) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
+                self.model.add_tab(&space, Tab::with_pane(&tab, "", block(&new)));
+                self.model.active = Some(space.clone());
+                Ok(json!({ "browser": browser, "pane": new, "tab": tab, "space": space, "url": url }))
+            }
+            other => Err(format!("browser.open place is \"right\", \"down\" or \"tab\", not {other:?}")),
+        }
     }
 
     /// Shares what the person looks at as `herdr.seen` (docs/labels.md): an
@@ -1898,6 +2081,7 @@ impl AppWindow {
         // A dialog whose mod already focused something inside it (its input) keeps that:
         // handing the keyboard to the frame would leave typing with nowhere to go.
         if dialog.as_ref().is_some_and(|d| d.contains_focused(window, cx)) {
+            self.sync_browser_keys(window);
             return;
         }
         // An explicit handoff ends the mod block's turn with the keyboard.
@@ -1907,7 +2091,9 @@ impl AppWindow {
         // A mod block holding the keyboard gets it back (a popup over it closed).
         if dialog.is_none() && self.focused_block.as_ref().is_some_and(|b| self.mod_block_shown(b)) {
             self.focus.focus(window, cx);
-            return self.hand_keyboard();
+            self.hand_keyboard();
+            self.sync_browser_keys(window);
+            return;
         }
         let shown = if terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some() {
             self.focused_pane.as_deref().and_then(|p| self.pane_focus(p, cx))
@@ -1919,6 +2105,7 @@ impl AppWindow {
             None
         };
         dialog.or(shown).unwrap_or_else(|| self.focus.clone()).focus(window, cx);
+        self.sync_browser_keys(window);
     }
 
     /// The terminal view a pane shows: the swapped-in one, else its own.
@@ -2120,6 +2307,16 @@ impl AppWindow {
                         panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
                         continue;
                     }
+                    if let Some(Content::Browser { browser, url }) = p.content() {
+                        let saved_url = crate::browser::public_url(url);
+                        let info = self.browsers.info(browser, focused);
+                        let field = |k: &str| info.as_ref().and_then(|i| i.get(k)).and_then(Value::as_str).filter(|v| !v.is_empty());
+                        let url = field("url").unwrap_or(&saved_url);
+                        let title = field("title").unwrap_or(url);
+                        panes.push(json!({ "pane": p.id, "terminal": null, "browser": browser, "url": url,
+                            "tab": ctx.id, "title": title, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
+                        continue;
+                    }
                     let Some(addr) = p.terminal() else { continue };
                     let a = m.agents.get(addr);
                     let title = self.terms.get(&p.id).map(|t| t.view.read(cx).title.clone()).or_else(|| {
@@ -2163,6 +2360,7 @@ impl AppWindow {
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
         changed |= mods::publish_panes(Value::Array(panes));
+        changed |= mods::publish_browsers(Value::Array(self.browsers.list(focused_pane.as_deref())));
         changed |= mods::publish_focused(focused.unwrap_or(Value::Null));
         changed |= mods::publish_floats(self.float_placements());
         if changed {
@@ -3184,7 +3382,7 @@ impl AppWindow {
 
     fn answer(&mut self, r: Result<Value, String>) {
         if let Err(e) = &r {
-            tracing::warn!("{e}");
+            tracing::warn!("{}", crate::browser::log_escaped(e));
         }
         self.reply = Some(r.unwrap_or_else(|e| json!({ "error": e })));
     }
@@ -3254,6 +3452,10 @@ impl AppWindow {
             self.ask_name(name, args, window, cx);
             return json!({ "asked": "name" });
         }
+        if person && name == "browser.open" && args.get("url").is_none_or(Value::is_null) && args.get("name").is_none_or(Value::is_null) {
+            self.ask_url(args, window, cx);
+            return json!({ "asked": "url" });
+        }
         if let Some(arg) = crate::commands::missing(command, &args) {
             return json!({ "error": format!("{name} needs {arg}") });
         }
@@ -3265,7 +3467,7 @@ impl AppWindow {
             if !args.is_object() { args = json!({}); }
             args["machine"] = json!(machine);
         }
-        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
+        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park" | "browser.open" | "browser.close") {
             let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::arg(&args, k));
             let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id))).or_else(|| self.model.active_space());
             let machine = if name == "space.new" { Self::arg(&args, "machine") }
@@ -3317,6 +3519,22 @@ impl AppWindow {
         let spec = json!({ "mod": "prompt", "kind": "dialog", "width": 380,
             "props": { "title": title, "value": current.as_deref().unwrap_or(""), "hint": hint, "command": { "name": name, "args": args } } });
         self.open_overlay("rename".into(), spec, window, cx);
+    }
+
+    /// Asks the person for a web page to open, then runs browser.open with it.
+    /// The prompt returns the address as `name`; a second press closes the open prompt.
+    fn ask_url(&mut self, mut args: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlays.iter().any(|o| o.id == "open-url") {
+            self.close_overlay("open-url", window, cx);
+            return;
+        }
+        if !args.is_object() {
+            args = json!({});
+        }
+        let spec = json!({ "mod": "prompt", "kind": "dialog", "width": 460,
+            "props": { "title": "open web page", "value": "", "submitLabel": "Go", "hint": "localhost:3000, example.com or a full https:// address",
+                "command": { "name": "browser.open", "args": args } } });
+        self.open_overlay("open-url".into(), spec, window, cx);
     }
 
     fn dispatch(&mut self, name: &str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -3686,6 +3904,40 @@ impl AppWindow {
                 if let Err(error) = self.scroll_terminal(a, window, cx) {
                     self.fail(error);
                 }
+            }
+            // ---- browsers
+            "browser.open" => {
+                let url = Self::arg(a, "url").or_else(|| Self::arg(a, "name")).unwrap_or_default();
+                let pane = Self::owned(a, "pane");
+                let place = Self::arg(a, "place").unwrap_or(if pane.is_some() || self.model.focused_pane().is_some() { "right" } else { "tab" });
+                let r = self.open_browser(url, place, pane);
+                self.answer(r);
+            }
+            "browser.close" => {
+                let b = Self::arg(a, "browser").unwrap_or_default();
+                if let Some(pane) = self.browser_pane(b) {
+                    return self.dispatch("pane.close", &json!({ "pane": pane }), person, window, cx);
+                }
+                let r = match self.chrome.walk().into_iter().find(|n| n.browser() == Some(b)) {
+                    Some(n) => Err(format!("browser {b} is a block of the shown layout (node {:?}): hide it with layout.hide, or edit the layout", n.id)),
+                    None => Err(format!("no browser {b:?}: see `herdr-app ls`")),
+                };
+                return self.answer(r);
+            }
+            "browser.navigate" | "browser.back" | "browser.forward" | "browser.reload" | "browser.devtools" | "browser.zoom" | "browser.viewport" | "browser.open_external" => {
+                // Zoom and viewport default to the focused browser (keys.json's `browser` keys name none).
+                let b = Self::owned(a, "browser").or_else(|| self.focused_browser()).unwrap_or_default();
+                let r = self.browsers.command(name, &b, a);
+                if let Some(url) = r.as_ref().ok().and_then(|v| v.get("url")).and_then(Value::as_str) {
+                    let url = url.to_owned();
+                    self.save_browser_url(&b, &url);
+                }
+                // The engine's word for the person (WebKit: its inspector is Safari's).
+                if let Some(note) = r.as_ref().ok().and_then(|v| v.get("note")).and_then(Value::as_str) {
+                    let note = note.to_owned();
+                    self.layout_notice("Web Inspector", &note, window, cx);
+                }
+                return self.answer(r);
             }
             // ---- agents
             "agent.focus" => {
@@ -4271,6 +4523,7 @@ impl AppWindow {
         } else {
             self.publish_shown_copies();
         }
+        self.sync_browser_keys(window);
         cx.notify();
     }
 
@@ -4329,6 +4582,7 @@ impl AppWindow {
             if o.kind.modal_keys() {
                 self.restore_focus(window, cx);
             }
+            self.sync_browser_keys(window);
             cx.notify();
         }
     }
@@ -4370,6 +4624,7 @@ impl AppWindow {
                 let _ = reply.send(self.control(cmd, window, cx));
             }
         }
+        self.sync_browser_keys(window);
     }
 
     fn control(&mut self, cmd: Value, window: &mut Window, cx: &mut Context<Self>) -> Value {
@@ -4452,13 +4707,27 @@ impl AppWindow {
                     .iter()
                     .map(|c| {
                         let terms: Vec<Value> = c.root.terminals().iter().filter_map(|n| Some(terminal(&n.id, n.terminal()?))).collect();
-                        json!({ "id": c.id, "name": Model::tab_name(p, c), "active": Some(&c.id) == active.as_ref(), "settled": c.settled.is_some(), "terminals": terms })
+                        let mut tab = json!({ "id": c.id, "name": Model::tab_name(p, c), "active": Some(&c.id) == active.as_ref(), "settled": c.settled.is_some(), "terminals": terms });
+                        let browsers: Vec<Value> = c.root.walk().into_iter().filter_map(|n| match n.content() {
+                            Some(Content::Browser { browser, url }) => Some(browser_status(self.browsers.info(browser, false), browser, &n.id, url)),
+                            _ => None,
+                        }).collect();
+                        if !browsers.is_empty() {
+                            tab["browsers"] = json!(browsers);
+                        }
+                        tab
                     })
                     .collect();
                 json!({ "id": p.id, "name": m.space_name(p, &home()), "folder": p.folder, "machine": p.machine, "active": m.active.as_deref() == Some(&p.id), "tabs": tabs })
             })
             .collect();
-        json!({ "spaces": spaces, "recent": m.recent })
+        let mut world = json!({ "spaces": spaces, "recent": m.recent });
+        let focused = m.focused_pane();
+        let browsers = self.browsers.list(focused.as_deref());
+        if !browsers.is_empty() {
+            world["browsers"] = json!(browsers);
+        }
+        world
     }
 
     // ---- mods on disk ----------------------------------------------------
@@ -4864,7 +5133,7 @@ impl AppWindow {
             }
         }
         let head = head.child(self.render_slot(&format!("{}#frame", n.id), cx));
-        if h.hover() {
+        if header_over(h.hover(), n.content()) {
             let head = head.absolute().left_0().right_0().opacity(0.).group_hover(group, |s| s.opacity(1.));
             let head = if h.bottom() { head.bottom_0() } else { head.top_0() };
             return finish(el.child(body).child(head));
@@ -4990,6 +5259,22 @@ impl AppWindow {
                 None => div().into_any_element(),
             },
             Content::Mod { .. } => self.render_slot(&n.id, cx),
+            Content::Browser { browser, url } => {
+                let id = n.id.clone();
+                div()
+                    .size_full()
+                    .relative()
+                    // The page takes clicks itself once it shows; until then a click focuses the pane.
+                    .on_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                        if this.model.tab_of(&id).is_some() && this.model.focused_pane().as_deref() != Some(id.as_str()) {
+                            this.model.focus_pane(&id);
+                            this.focused_pane = None;
+                            this.sync(window, cx);
+                        }
+                    }))
+                    .child(self.browsers.element(&n.id, browser, url, crate::browser::Look { surface: c("surface"), text: c("foreground"), dim: c("dim") }))
+                    .into_any_element()
+            }
             Content::Agent { .. } => match self.shown_agent() {
                 Some(addr) => match self.agent_view(&n.id, &addr) {
                     Some(t) => div().size_full().child(shown_terminal(&t.view, cx)).into_any_element(),
@@ -5276,6 +5561,14 @@ impl AppWindow {
         let gap = settings::z(8.0);
         for o in &self.overlays {
             let id = o.id.clone();
+            // For the log when a page hides under it: "popup frame-palette".
+            let kind = match o.kind {
+                OverlayKind::Dialog => "dialog",
+                OverlayKind::Popup => "popup",
+                OverlayKind::Toast => "toast",
+                OverlayKind::Window => "window",
+            };
+            let label = format!("{kind} {}", self.copies.get(&o.slot).map_or(o.id.as_str(), |c| c.inst.name.as_str()));
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
             let (w, h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
@@ -5316,6 +5609,8 @@ impl AppWindow {
                     cx.stop_propagation();
                 })))
                 .when(o.kind != OverlayKind::Window, |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+                // A dialog's backdrop covers the window: it reports that instead.
+                .when(o.kind != OverlayKind::Dialog, |d| d.children(self.browsers.cover(label.clone())))
                 .child(content);
             match o.kind {
                 OverlayKind::Window => windows.push(self.render_window(o, body, viewport, cx)),
@@ -5329,6 +5624,7 @@ impl AppWindow {
                         .items_center()
                         .justify_center()
                         .when(!o.modal, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| this.close_overlay(&id, w, cx))))
+                        .children(self.browsers.cover(label))
                         .child(body)
                         .into_any_element(),
                 ),
@@ -5361,6 +5657,7 @@ impl AppWindow {
         let core = crate::update::core();
         let update_error = core.error.filter(|error| core.managed.is_none() && self.core_update_error_dismissed.as_ref() != Some(error)).map(|error| {
             div().flex_none()
+                .children(self.browsers.cover("core update error".into()))
                 .max_w(settings::z(540.0)).p(settings::z(12.0)).rounded_lg().bg(c("popover"))
                 .border_1().border_color(c("border")).text_size(settings::z(13.0)).text_color(c("foreground"))
                 .occlude().flex().items_center().gap(settings::z(8.0))
@@ -5515,6 +5812,7 @@ impl AppWindow {
             .rounded_full()
             .shadow_lg()
             .occlude()
+            .children(self.browsers.cover("update pill".into()))
             .text_size(settings::z(13.0))
             .child(div().text_color(c("foreground")).child(label.clone()))
             .when(app_ready, |pill| pill.child(
@@ -5557,6 +5855,15 @@ impl AppWindow {
                     })),
             );
         Some(pill.into_any_element())
+    }
+}
+
+/// A browser block in `herdr-app ls`: its live URL and title, or the saved URL
+/// if it isn't open. The saved URL's query and fragment stay in the tab document.
+fn browser_status(info: Option<Value>, browser: &str, pane: &str, saved_url: &str) -> Value {
+    match info {
+        Some(i) => json!({ "browser": browser, "pane": pane, "url": i["url"], "title": i["title"] }),
+        None => json!({ "browser": browser, "pane": pane, "url": crate::browser::public_url(saved_url) }),
     }
 }
 
@@ -5734,6 +6041,7 @@ fn needs_model_pane(name: &str, args: &Value) -> bool {
         "pane.split" | "pane.close" | "pane.zoom" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
         "pane.go" => true,
         "terminal.open" | "terminal.keep" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")),
+        "browser.open" => AppWindow::arg(args, "pane").is_none() && AppWindow::arg(args, "place") != Some("tab"),
         _ => false,
     }
 }
@@ -6062,6 +6370,21 @@ impl Render for AppWindow {
         div()
             .id("herdr")
             .track_focus(&self.focus)
+            // A press that moves GPUI focus onto a control gives that control
+            // the keyboard, even while the focused pane is a browser page.
+            // Capture runs before the control focuses itself; check afterward.
+            .when(crate::browser::AVAILABLE, |d| {
+                d.capture_any_mouse_down(cx.listener(|_, _, window, cx| {
+                    let before = window.focused(cx);
+                    cx.defer_in(window, move |this, window, cx| {
+                        let after = window.focused(cx);
+                        if let Some(f) = after.filter(|f| Some(f) != before.as_ref() && *f != this.focus) {
+                            this.control_focus = Some(f);
+                            this.sync_browser_keys(window);
+                        }
+                    });
+                }))
+            })
             // `layout:<name>` key sections apply while that layout shows.
             .key_context(key_context("Herdr", "layout", &self.layout_name))
             .size_full()
@@ -6140,6 +6463,7 @@ impl Render for AppWindow {
             .children(tracker)
             .children(win_tracker)
             .child(pane_drag)
+            .children(self.browsers.frame_end())
             .child(crate::bench::frame_end())
     }
 }
@@ -6197,6 +6521,27 @@ fn reconcile_core_update_error(dismissed: &mut Option<String>, core: &crate::upd
 mod tests {
     use gpui::{div, point, px, size, Context, IntoElement, Render, TestAppContext, Window};
     use gpui::prelude::*;
+
+    #[test]
+    fn a_browser_block_that_isnt_open_shows_its_url_without_query() {
+        let saved = "https://example.test/cb?step=2&id=42#top";
+        assert_eq!(super::browser_status(None, "b1", "p1", saved), serde_json::json!({ "browser": "b1", "pane": "p1", "url": "https://example.test/cb" }));
+        let with_user = "https://me:pw@example.test/cb?step=2";
+        assert_eq!(super::browser_status(None, "b1", "p1", with_user)["url"], "https://example.test/cb");
+        let open = serde_json::json!({ "url": "https://example.test/cb?step=2", "title": "T" });
+        assert_eq!(super::browser_status(Some(open), "b1", "p1", saved)["url"], "https://example.test/cb?step=2");
+    }
+
+    #[test]
+    fn a_hover_header_is_never_drawn_over_a_browser_pane() {
+        use crate::layout::Content;
+        let browser = Content::Browser { browser: "b1".into(), url: "https://example.test/".into() };
+        assert!(!super::header_over(true, Some(&browser)), "a hover header would sit on the page");
+        assert!(!super::header_over(false, Some(&browser)));
+        let terminal = Content::Terminal { terminal: "t1".into() };
+        assert!(super::header_over(true, Some(&terminal)));
+        assert!(!super::header_over(false, Some(&terminal)));
+    }
 
     #[test]
     fn close_only_walks_hidden_children_on_older_cores() {
