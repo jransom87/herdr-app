@@ -213,6 +213,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
                 "movable": true
             }]),
         ),
+        ("browsers", json!([])),
         (
             "terminals",
             json!([{
