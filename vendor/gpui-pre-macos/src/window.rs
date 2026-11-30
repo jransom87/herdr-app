@@ -2595,6 +2595,21 @@ extern "C" fn reset_cursor_rects(this: &Object, _: Sel) {
 }
 
 extern "C" fn handle_key_equivalent(this: &Object, _: Sel, native_event: id) -> BOOL {
+    // AppKit also asks sibling views about key equivalents. A terminal can
+    // still own GPUI focus when the native web page owns the keyboard.
+    unsafe {
+        let window: id = msg_send![this, window];
+        let first: id = msg_send![window, firstResponder];
+        if first != this as *const Object as id && !first.is_null() {
+            let view: BOOL = msg_send![first, isKindOfClass: class!(NSView)];
+            if view == YES {
+                let ours: BOOL = msg_send![first, isDescendantOf: this];
+                if ours == NO {
+                    return NO;
+                }
+            }
+        }
+    }
     handle_key_event(this, native_event, true)
 }
 

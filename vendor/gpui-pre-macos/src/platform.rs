@@ -111,6 +111,10 @@ unsafe fn build_classes() {
                 sel!(handleGPUIMenuItem:),
                 handle_menu_item as extern "C" fn(&mut Object, Sel, id),
             );
+            decl.add_method(
+                sel!(handleGPUIUndo:),
+                handle_menu_item as extern "C" fn(&mut Object, Sel, id),
+            );
             // Add menu item handlers so that OS save panels have the correct key commands
             decl.add_method(
                 sel!(cut:),
@@ -391,9 +395,11 @@ impl MacPlatform {
                         Some(gpui::OsAction::Copy) => selector("copy:"),
                         Some(gpui::OsAction::Paste) => selector("paste:"),
                         Some(gpui::OsAction::SelectAll) => selector("selectAll:"),
-                        // "undo:" and "redo:" are always disabled in our case, as
-                        // we don't have a NSTextView/NSTextField to enable them on.
-                        Some(gpui::OsAction::Undo) => selector("handleGPUIMenuItem:"),
+                        // HERDR: A native browser's container can handle Undo in the
+                        // responder chain. Otherwise the delegate dispatches the GPUI
+                        // action as before. AppKit's undo: can use the window's history
+                        // even when a native editing view no longer has focus.
+                        Some(gpui::OsAction::Undo) => selector("handleGPUIUndo:"),
                         Some(gpui::OsAction::Redo) => selector("handleGPUIMenuItem:"),
                         None => selector("handleGPUIMenuItem:"),
                     };
@@ -1590,7 +1596,29 @@ extern "C" fn open_urls(this: &mut Object, _: Sel, _: id, urls: id) {
     }
 }
 
-extern "C" fn handle_menu_item(this: &mut Object, _: Sel, item: id) {
+// GPUI's menu callback targets the main window. Never use its edit history
+// or selection as a fallback for a native sheet, panel, or sibling view.
+fn can_forward_edit(action: Sel) -> bool {
+    if action != sel!(handleGPUIUndo:) && action != sel!(cut:) {
+        return true;
+    }
+    unsafe {
+        let app = NSApplication::sharedApplication(nil);
+        let key: id = msg_send![app, keyWindow];
+        let main: id = msg_send![app, mainWindow];
+        if key.is_null() || key != main {
+            return false;
+        }
+        let first: id = msg_send![key, firstResponder];
+        let gpui: BOOL = msg_send![first, isKindOfClass: class!(GPUIView)];
+        gpui == YES
+    }
+}
+
+extern "C" fn handle_menu_item(this: &mut Object, action: Sel, item: id) {
+    if !can_forward_edit(action) {
+        return;
+    }
     unsafe {
         let platform = get_mac_platform(this);
         let mut lock = platform.0.lock();
@@ -1609,6 +1637,10 @@ extern "C" fn handle_menu_item(this: &mut Object, _: Sel, item: id) {
 
 extern "C" fn validate_menu_item(this: &mut Object, _: Sel, item: id) -> bool {
     unsafe {
+        let action: Sel = msg_send![item, action];
+        if !can_forward_edit(action) {
+            return false;
+        }
         let mut result = false;
         let platform = get_mac_platform(this);
         let mut lock = platform.0.lock();

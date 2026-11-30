@@ -98,6 +98,12 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
             command("Close Space", "space.close"),
         ]),
         Menu::new("Edit").items([
+            #[cfg(all(target_os = "macos", feature = "browser-webkit"))]
+            MenuItem::os_action("Undo", gpui_base::input::Undo, OsAction::Undo),
+            #[cfg(all(target_os = "macos", feature = "browser-webkit"))]
+            MenuItem::separator(),
+            #[cfg(all(target_os = "macos", feature = "browser-webkit"))]
+            MenuItem::os_action("Cut", gpui_base::input::Cut, OsAction::Cut),
             MenuItem::os_action("Copy", ShellAction::new("terminal.copy"), OsAction::Copy),
             MenuItem::os_action("Paste", ShellAction::new("terminal.paste"), OsAction::Paste),
             MenuItem::separator(),
@@ -192,6 +198,36 @@ mod tests {
         assert_eq!(key("Copy").as_deref(), Some("cmd-c"));
         assert_eq!(key("Toggle Sidebar").as_deref(), Some("cmd-b"));
         assert_eq!(key("Minimize").as_deref(), Some("cmd-m"));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "browser-webkit"))]
+    #[gpui::test]
+    fn edit_menu_gives_cut_and_undo_the_input_shortcuts(cx: &mut gpui::TestAppContext) {
+        use gpui::OsAction;
+        use gpui_base::input::{Cut, Undo};
+
+        cx.update(|app| {
+            gpui_base::init(app);
+            app.bind_keys(crate::keys::parse(crate::keys::DEFAULTS).unwrap());
+            let keymap = app.key_bindings();
+            let keymap = keymap.borrow();
+            let menus = menus(&[], None);
+            let edit = menus.iter().find(|menu| menu.name == "Edit").unwrap();
+            for (title, key, native, fallback) in [
+                ("Cut", "cmd-x", OsAction::Cut, &Cut as &dyn Action),
+                ("Undo", "cmd-z", OsAction::Undo, &Undo as &dyn Action),
+            ] {
+                let (action, os_action) = edit.items.iter().find_map(|item| match item {
+                    MenuItem::Action { name, action, os_action, disabled: false, .. } if name == title => Some((action.as_ref(), *os_action)),
+                    _ => None,
+                }).unwrap_or_else(|| panic!("missing Edit → {title}"));
+                assert!(os_action == Some(native), "wrong native action for {title}");
+                assert!(action.partial_eq(fallback), "wrong GPUI fallback for {title}");
+                let shortcut = keymap.bindings_for_action(action).next().unwrap().keystrokes();
+                assert_eq!(shortcut.len(), 1, "not a native menu shortcut for {title}");
+                assert_eq!(shortcut[0].unparse(), key);
+            }
+        });
     }
 
     #[test]

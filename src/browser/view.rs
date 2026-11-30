@@ -17,13 +17,54 @@ use block2::RcBlock;
 use gpui::{Bounds, Pixels, Window};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly as _};
-use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView, NSWindowOrderingMode};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSMenuItem, NSView, NSWindowOrderingMode};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSUndoManager};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::keys::{self, Native, Press};
 use super::{Rect, Responder, engine};
+
+define_class!(
+    // The container is an ordinary NSView except for its per-page undo history.
+    // WebKit registers editing operations through the responder's undoManager.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Retained<NSUndoManager>]
+    struct BrowserView;
+
+    impl BrowserView {
+        #[unsafe(method_id(undoManager))]
+        fn undo_manager(&self) -> Retained<NSUndoManager> {
+            self.ivars().clone()
+        }
+
+        // The Edit menu's nil target lets this run after WebKit has first
+        // offered the keystroke to the page. GPUI handles it outside this view.
+        #[unsafe(method(handleGPUIUndo:))]
+        fn undo(&self, _sender: Option<&AnyObject>) {
+            if self.can_undo() {
+                self.ivars().undo();
+            }
+        }
+
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            item.action() != Some(sel!(handleGPUIUndo:)) || self.can_undo()
+        }
+    }
+);
+
+impl BrowserView {
+    fn can_undo(&self) -> bool {
+        !self.isHidden()
+            && self.window().filter(|w| w.isKeyWindow()).and_then(|w| w.firstResponder()).is_some_and(|first| {
+                let first: &AnyObject = &first;
+                first.downcast_ref::<NSView>().is_some_and(|view| view.isDescendantOf(self))
+            })
+            && self.ivars().canUndo()
+    }
+}
 
 struct Container {
     view: Retained<NSView>,
@@ -77,7 +118,10 @@ pub fn container(id: &str, window: &Window) -> anyhow::Result<Retained<NSView>> 
     let content = unsafe { gpui.superview() }.ok_or_else(|| anyhow::anyhow!("GPUI's view has no superview"))?;
     // A starting size; the page is refit to the block as it paints.
     let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(800.0, 600.0));
-    let view = NSView::initWithFrame(NSView::alloc(mtm), frame);
+    let view = BrowserView::alloc(mtm).set_ivars(NSUndoManager::new(mtm));
+    // SAFETY: NSView's designated initializer, with the subclass ivars initialized.
+    let view: Retained<BrowserView> = unsafe { msg_send![super(view), initWithFrame: frame] };
+    let view = Retained::into_super(view);
     view.setWantsLayer(true);
     view.setHidden(true);
     content.addSubview_positioned_relativeTo(&view, NSWindowOrderingMode::Above, Some(gpui));

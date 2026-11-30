@@ -711,6 +711,8 @@ shortcuts must then be added by hand.
   the keyboard, macOS: `cmd-=`/`cmd--`/`cmd-0` zoom the page; `terminal` there gives
   the page the key). The more specific section wins: `layout:terminals` over `global`,
   `terminal` and `browser` over both.
+  In a focused web page, the standard macOS editing shortcuts use Command:
+  `cmd-x` cuts selected text and `cmd-z` undoes an edit. Control is not remapped.
 - An action is a command (`name`, or `name:value`: the value fills the
   command's first argument), `send:<text>` (types into the terminal),
   `<mod>.<command>` (delivered to that mod's `nextCommand()`), or `terminal`
